@@ -9,3 +9,7 @@
   <a href="https://aistudio.google.com/apps">Start building</a>
 
 </div>
+npm --prefix functions install
+npm --prefix functions run build
+firebase login --no-localhost
+firebase deploy --only functions --project tavorya
