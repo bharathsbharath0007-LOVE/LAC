@@ -1,0 +1,8 @@
+{
+  "name": "LAC",
+  "description": "LAC: Daily attendance tracking, automatic wage calculator, labour hiring, real-time messaging, Lucky AI voice assistant, and direct UPI wage payments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

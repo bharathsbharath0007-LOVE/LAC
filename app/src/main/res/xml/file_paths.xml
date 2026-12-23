@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="salary_slips" path="salary_slips/" />
+    <cache-path name="qr_codes" path="qr/" />
+    <cache-path name="problem_media" path="problem_media/" />
+    <cache-path name="managed_worker_photos" path="managed_worker_photos/" />
+    <cache-path name="invoices" path="invoices/" />
+</paths>

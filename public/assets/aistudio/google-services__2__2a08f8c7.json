@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "827377063335",
+    "project_id": "mitr-cb3ce",
+    "storage_bucket": "mitr-cb3ce.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:827377063335:android:1c5b32be19c49e56359282",
+        "android_client_info": {
+          "package_name": "com.aistudio.bharatkasathi.rkvpjm"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAeR1xG-Am0SVVYhBbR9PR1QSiSPzhvHnc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

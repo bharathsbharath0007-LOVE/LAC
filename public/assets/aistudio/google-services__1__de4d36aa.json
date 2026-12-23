@@ -1,0 +1,84 @@
+{
+  "project_info": {
+    "project_number": "1030066372337",
+    "project_id": "tavorya",
+    "storage_bucket": "tavorya.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1030066372337:android:ca09609a484e83128af350",
+        "android_client_info": {
+          "package_name": "com.lac.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1030066372337-s2tq97o7paqq4qkeidu84r12v32r5t72.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.lac.app",
+            "certificate_hash": "b2e583b8157118930139b4ae9eb7dc512761649a"
+          }
+        },
+        {
+          "client_id": "1030066372337-tsaucpirk2s9ul90dcabquo3eimaspie.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAVdzJw8VP8lP4X6cNqHZEldL791sEyZzI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1030066372337-1ji58ejbj0ag335l21fd2cv75m66gfef.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1030066372337:android:c30f4c3e9683a79d8af350",
+        "android_client_info": {
+          "package_name": "com.tavorya.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1030066372337-94m2c8fcfdcpmsbmrqff48kkj1arq1s9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.tavorya.app",
+            "certificate_hash": "b2e583b8157118930139b4ae9eb7dc512761649a"
+          }
+        },
+        {
+          "client_id": "1030066372337-tsaucpirk2s9ul90dcabquo3eimaspie.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAVdzJw8VP8lP4X6cNqHZEldL791sEyZzI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1030066372337-1ji58ejbj0ag335l21fd2cv75m66gfef.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

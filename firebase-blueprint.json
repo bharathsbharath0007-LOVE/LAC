@@ -1,0 +1,433 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user document at users/{uid}. Clients may edit validated profile and preference fields. All roles (LABOUR, CONTRACTOR, GUEST) are completely free and unlocked.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID (immutable, equals document ID)" },
+        "displayName": { "type": "string", "description": "User full display name (client-editable)" },
+        "email": { "type": "string", "description": "Linked Google email address" },
+        "googlePhotoUrl": { "type": "string", "description": "Profile avatar URL" },
+        "mobileNumber": { "type": "string", "description": "Linked mobile number in E.164 or 10-digit format" },
+        "role": { "type": "string", "enum": ["LABOUR", "CONTRACTOR", "GUEST"], "description": "Selected role (Labourer, Contractor, and Guest are all completely free and unlocked)" },
+        "companyName": { "type": "string", "description": "Contractor company or site name" },
+        "city": { "type": "string", "description": "Primary city" },
+        "address": { "type": "string", "description": "Primary work address" },
+        "dateOfBirth": { "type": "string", "description": "ISO date of birth" },
+        "themePreference": { "type": "string", "enum": ["LIGHT", "DARK"], "description": "App appearance preference (LIGHT by default)" },
+        "languageCode": { "type": "string", "enum": ["en", "hi", "ta", "te", "ml", "kn"], "description": "App UI and Lucky AI language preference" },
+        "notificationSettings": {
+          "type": "object",
+          "description": "Per-category push notification preferences (client-editable)",
+          "properties": {
+            "payments": { "type": "boolean" },
+            "role": { "type": "boolean" },
+            "offers": { "type": "boolean" },
+            "system": { "type": "boolean" }
+          }
+        },
+        "fcmTokens": { "type": "array", "description": "Active Firebase Cloud Messaging device tokens for push notifications (max 10)" },
+        "profileCompleted": { "type": "boolean", "description": "Whether initial onboarding profile is completed" },
+        "privacyConsentAccepted": { "type": "boolean", "description": "Whether user accepted privacy policy" },
+        "lastSignInAt": { "type": "string", "format": "date-time", "description": "Most recent login timestamp" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Account creation server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update server timestamp" }
+      },
+      "required": ["userId", "role", "displayName", "themePreference", "languageCode", "profileCompleted", "privacyConsentAccepted", "createdAt", "updatedAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Routed notification stored at users/{uid}/notifications/{notificationId}. Created exclusively by Cloud Function routeNotification. Client may read, mark isRead, and delete.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["role", "payment", "offer", "system"], "description": "Notification category tab" },
+        "priority": { "type": "string", "enum": ["critical", "normal"], "description": "Critical items appear on Home AND Notifications; normal items appear in Notifications ONLY" },
+        "title": { "type": "string", "description": "Short notification title" },
+        "body": { "type": "string", "description": "Plain-language notification body" },
+        "isRead": { "type": "boolean", "description": "Whether the user has read the notification (client-updatable)" },
+        "resolved": { "type": "boolean", "description": "SERVER-ONLY flag indicating critical issue is resolved so Home card disappears" },
+        "showOnHome": { "type": "boolean", "description": "SERVER-ONLY routing flag set to true ONLY for critical role-change and labour payment issues" },
+        "actionLabel": { "type": "string", "description": "Optional CTA button label for priority Home card" },
+        "actionRoute": { "type": "string", "description": "Optional in-app deep link route" },
+        "relatedEntityId": { "type": "string", "description": "Optional paymentId or eventId for deduplication and auto-resolution" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last server/client read timestamp" }
+      },
+      "required": ["type", "priority", "title", "body", "isRead", "resolved", "showOnHome", "createdAt"]
+    },
+    "SearchHistoryEntry": {
+      "title": "SearchHistoryEntry",
+      "description": "User recent search entry stored at users/{uid}/search_history/{searchId}.",
+      "type": "object",
+      "properties": {
+        "query": { "type": "string", "description": "Search query text" },
+        "category": { "type": "string", "description": "Optional category tag" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["query", "createdAt", "updatedAt"]
+    },
+    "LuckyChatMessage": {
+      "title": "LuckyChatMessage",
+      "description": "Persisted conversation turn with AI assistant Lucky at users/{uid}/lucky_chat/{messageId}.",
+      "type": "object",
+      "properties": {
+        "sender": { "type": "string", "enum": ["user", "assistant"], "description": "Message author" },
+        "text": { "type": "string", "description": "Message body" },
+        "languageCode": { "type": "string", "description": "Language of the message" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sender", "text", "createdAt"]
+    },
+    "LabourPayment": {
+      "title": "LabourPayment",
+      "description": "Server-authoritative labour payment record watched by Cloud Function onPaymentStatusChanged to auto-route critical payment notifications.",
+      "type": "object",
+      "properties": {
+        "contractorId": { "type": "string" },
+        "contractorName": { "type": "string" },
+        "labourId": { "type": "string" },
+        "labourOwnerUid": { "type": "string" },
+        "labourName": { "type": "string" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "status": { "type": "string", "enum": ["pending", "delayed", "failed", "disputed", "settled"], "description": "SERVER-ONLY payment status" },
+        "reason": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contractorId", "labourOwnerUid", "amount", "currency", "status", "participantUids", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "User help question forwarded from Lucky Assistant to Admin.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "mobileNumber": { "type": "string" },
+        "question": { "type": "string" },
+        "aiSummary": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "RESOLVED"] },
+        "adminReply": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "question", "status", "createdAt", "updatedAt"]
+    },
+    "LabourProfile": {
+      "title": "LabourProfile",
+      "description": "Publicly browsable construction worker profile without sensitive PII (phone, UPI, bank details are isolated in payment_details).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "photoUri": { "type": "string" },
+        "avatarColorIndex": { "type": "integer" },
+        "dateOfBirth": { "type": "string" },
+        "age": { "type": "integer" },
+        "gender": { "type": "string", "enum": ["MALE", "FEMALE", "OTHER"] },
+        "occupation": { "type": "string" },
+        "experienceYears": { "type": "integer" },
+        "education": { "type": "string" },
+        "languages": { "type": "array" },
+        "village": { "type": "string" },
+        "district": { "type": "string" },
+        "state": { "type": "string" },
+        "pincode": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "expectedDailyWage": { "type": "integer" },
+        "availableForWork": { "type": "boolean" },
+        "consentVisible": { "type": "boolean" },
+        "rating": { "type": "number" },
+        "totalDaysWorked": { "type": "integer" },
+        "sampleRecord": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "dateOfBirth", "age", "gender", "occupation", "experienceYears", "education", "languages", "village", "district", "state", "pincode", "expectedDailyWage", "availableForWork", "consentVisible", "rating", "totalDaysWorked", "sampleRecord", "createdAt", "updatedAt"]
+    },
+    "PaymentDetails": {
+      "title": "PaymentDetails",
+      "description": "Strictly access-restricted contact vault readable only by owner or signed-in Contractors (single-document get, anti-scraping bulk list denied) when consentSubscribedContact is true.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "labourId": { "type": "string" },
+        "mobileNumber": { "type": "string" },
+        "upiId": { "type": "string" },
+        "consentSubscribedContact": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "labourId", "mobileNumber", "consentSubscribedContact", "createdAt", "updatedAt"]
+    },
+    "ContactRequest": {
+      "title": "ContactRequest",
+      "description": "Privacy-gated contact access request from a contractor to a labourer.",
+      "type": "object",
+      "properties": {
+        "contractorId": { "type": "string" },
+        "contractorName": { "type": "string" },
+        "companyName": { "type": "string" },
+        "siteName": { "type": "string" },
+        "labourId": { "type": "string" },
+        "labourOwnerUid": { "type": "string" },
+        "labourName": { "type": "string" },
+        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "REVOKED"] },
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contractorId", "contractorName", "companyName", "siteName", "labourId", "labourOwnerUid", "labourName", "status", "participantUids", "createdAt", "updatedAt"]
+    },
+    "MonthlyAttendance": {
+      "title": "MonthlyAttendance",
+      "description": "Contractor-only monthly attendance report storing Present/Absent/Half-day/Leave statuses and overtime hours for an accepted worker.",
+      "type": "object",
+      "properties": {
+        "hireId": { "type": "string" },
+        "labourId": { "type": "string" },
+        "labourOwnerUid": { "type": "string" },
+        "labourName": { "type": "string" },
+        "contractorId": { "type": "string" },
+        "contractorName": { "type": "string" },
+        "siteName": { "type": "string" },
+        "yearMonth": { "type": "string" },
+        "dailyWage": { "type": "integer" },
+        "overtimeRate": { "type": "integer" },
+        "dayStatuses": { "type": "object" },
+        "dayOvertime": { "type": "object" },
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hireId", "labourId", "labourOwnerUid", "labourName", "contractorId", "contractorName", "siteName", "yearMonth", "dailyWage", "overtimeRate", "dayStatuses", "dayOvertime", "participantUids", "createdAt", "updatedAt"]
+    },
+    "AttendanceEditLog": {
+      "title": "AttendanceEditLog",
+      "description": "Immutable audit log of every Contractor attendance edit.",
+      "type": "object",
+      "properties": {
+        "attendanceId": { "type": "string" },
+        "hireId": { "type": "string" },
+        "contractorId": { "type": "string" },
+        "contractorName": { "type": "string" },
+        "labourId": { "type": "string" },
+        "labourOwnerUid": { "type": "string" },
+        "labourName": { "type": "string" },
+        "yearMonth": { "type": "string" },
+        "dayKey": { "type": "string" },
+        "oldStatus": { "type": "string" },
+        "newStatus": { "type": "string" },
+        "oldOvertime": { "type": "number" },
+        "newOvertime": { "type": "number" },
+        "editorUid": { "type": "string" },
+        "editorName": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "dismissedByUids": { "type": "array" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["attendanceId", "hireId", "contractorId", "labourId", "labourOwnerUid", "yearMonth", "dayKey", "oldStatus", "newStatus", "editorUid", "editorName", "participantUids", "editedAt", "updatedAt"]
+    },
+    "SalaryRecord": {
+      "title": "SalaryRecord",
+      "description": "Monthly salary record with server-controlled payment status (clients cannot modify status) and labour confirmation/dispute.",
+      "type": "object",
+      "properties": {
+        "labourId": { "type": "string" },
+        "labourOwnerUid": { "type": "string" },
+        "labourName": { "type": "string" },
+        "contractorId": { "type": "string" },
+        "contractorName": { "type": "string" },
+        "siteName": { "type": "string" },
+        "yearMonth": { "type": "string" },
+        "dailyWage": { "type": "integer" },
+        "daysPresent": { "type": "integer" },
+        "halfDays": { "type": "integer" },
+        "overtimeHours": { "type": "number" },
+        "overtimeRate": { "type": "integer" },
+        "bonus": { "type": "integer" },
+        "advance": { "type": "integer" },
+        "deductions": { "type": "integer" },
+        "netPayable": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "DELAYED", "FAILED", "DISPUTED", "PAID"], "description": "SERVER-ONLY payment settlement status" },
+        "upiRef": { "type": "string" },
+        "paidDate": { "type": "string" },
+        "labourConfirmation": { "type": "string", "enum": ["AWAITING", "CONFIRMED", "DISPUTED"] },
+        "disputeNote": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["labourId", "labourOwnerUid", "labourName", "contractorId", "contractorName", "siteName", "yearMonth", "dailyWage", "daysPresent", "halfDays", "overtimeHours", "overtimeRate", "bonus", "advance", "deductions", "netPayable", "status", "labourConfirmation", "participantUids", "createdAt", "updatedAt"]
+    },
+    "HireRequest": {
+      "title": "HireRequest",
+      "description": "Direct site hire offer from a contractor to a labourer.",
+      "type": "object",
+      "properties": {
+        "contractorId": { "type": "string" },
+        "contractorName": { "type": "string" },
+        "companyName": { "type": "string" },
+        "siteName": { "type": "string" },
+        "labourId": { "type": "string" },
+        "labourOwnerUid": { "type": "string" },
+        "labourName": { "type": "string" },
+        "offeredDailyWage": { "type": "integer" },
+        "startDate": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED", "COMPLETED"] },
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contractorId", "contractorName", "companyName", "siteName", "labourId", "labourOwnerUid", "labourName", "offeredDailyWage", "startDate", "status", "participantUids", "createdAt", "updatedAt"]
+    },
+    "ProblemPost": {
+      "title": "ProblemPost",
+      "description": "Guest problem post with media attachments and solve request tracking.",
+      "type": "object",
+      "properties": {
+        "guestId": { "type": "string" },
+        "guestName": { "type": "string" },
+        "guestPhone": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "location": { "type": "string" },
+        "urgency": { "type": "string", "enum": ["NORMAL", "URGENT"] },
+        "status": { "type": "string", "enum": ["OPEN", "REQUESTED", "IN_PROGRESS", "SOLVED"] },
+        "mediaCount": { "type": "integer" },
+        "coverMediaUri": { "type": "string" },
+        "coverMediaType": { "type": "string" },
+        "requestCount": { "type": "integer" },
+        "acceptedLabourId": { "type": "string" },
+        "acceptedLabourName": { "type": "string" },
+        "acceptedLabourPhone": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["guestId", "title", "description", "category", "location", "urgency", "status", "mediaCount", "requestCount", "createdAt", "updatedAt"]
+    },
+    "PostMedia": {
+      "title": "PostMedia",
+      "description": "Compressed photo or short video attachment belonging to a Guest ProblemPost (max 5 per post).",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["IMAGE", "VIDEO"] },
+        "mimeType": { "type": "string" },
+        "fileName": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "orderIndex": { "type": "integer" },
+        "dataUri": { "type": "string" },
+        "thumbnailDataUri": { "type": "string" },
+        "durationMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "ownerId", "mediaType", "mimeType", "sizeBytes", "orderIndex", "dataUri", "createdAt"]
+    },
+    "SolveRequest": {
+      "title": "SolveRequest",
+      "description": "Request sent by a Labourer to solve a Guest ProblemPost.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "postTitle": { "type": "string" },
+        "postCategory": { "type": "string" },
+        "postLocation": { "type": "string" },
+        "guestId": { "type": "string" },
+        "guestName": { "type": "string" },
+        "guestPhone": { "type": "string" },
+        "labourId": { "type": "string" },
+        "labourName": { "type": "string" },
+        "labourPhone": { "type": "string" },
+        "labourOccupation": { "type": "string" },
+        "message": { "type": "string" },
+        "estimatedPrice": { "type": "string" },
+        "estimatedTime": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED"] },
+        "participantUids": { "type": "array" },
+        "dismissedByUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "guestId", "labourId", "status", "participantUids", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user profile, theme/notification preferences, and FCM tokens"
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Routed notifications per user (critical role/payment items have showOnHome = true; all others showOnHome = false)"
+    },
+    "/users/{userId}/search_history/{searchId}": {
+      "schema": { "$ref": "#/entities/SearchHistoryEntry" },
+      "description": "User recent search queries powering instant search suggestions"
+    },
+    "/users/{userId}/lucky_chat/{messageId}": {
+      "schema": { "$ref": "#/entities/LuckyChatMessage" },
+      "description": "Persisted conversation history with AI assistant Lucky"
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/LabourPayment" },
+      "description": "Server-authoritative labour payment ledger triggering automatic critical payment notifications"
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Help requests escalated to admin"
+    },
+    "/labour_profiles/{labourId}": {
+      "schema": { "$ref": "#/entities/LabourProfile" },
+      "description": "Publicly browsable labour profiles (no phone/UPI/bank PII)"
+    },
+    "/payment_details/{labourId}": {
+      "schema": { "$ref": "#/entities/PaymentDetails" },
+      "description": "Restricted PII vault for phone numbers and UPI IDs"
+    },
+    "/contact_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ContactRequest" },
+      "description": "Privacy contact approval workflow requests"
+    },
+    "/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/MonthlyAttendance" },
+      "description": "Contractor-only monthly attendance sheets per accepted worker"
+    },
+    "/attendance_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AttendanceEditLog" },
+      "description": "Immutable attendance edit audit logs"
+    },
+    "/salary_records/{salaryId}": {
+      "schema": { "$ref": "#/entities/SalaryRecord" },
+      "description": "Monthly salary records with server-controlled settlement status"
+    },
+    "/hire_requests/{hireId}": {
+      "schema": { "$ref": "#/entities/HireRequest" },
+      "description": "Direct site hire requests between contractors and workers"
+    },
+    "/problem_posts/{postId}": {
+      "schema": { "$ref": "#/entities/ProblemPost" },
+      "description": "Guest-authored home work problem posts visible to labourers"
+    },
+    "/post_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/PostMedia" },
+      "description": "Compressed photo and video attachments for Guest problem posts"
+    },
+    "/solve_requests/{reqId}": {
+      "schema": { "$ref": "#/entities/SolveRequest" },
+      "description": "Labourer requests to solve Guest problem posts"
+    }
+  }
+}

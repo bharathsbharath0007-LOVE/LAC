@@ -1,0 +1,27 @@
+{
+  "name": "lac-firebase-functions",
+  "description": "Trusted Firebase Cloud Functions for LAC - Labourers-Attendance and Calculator (notification routing, real-time hire messaging, labour payment triggers, worker phone reveal rate-limiting, Lucky AI proxy, account deletion)",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": "20"
+  },
+  "main": "lib/index.js",
+  "scripts": {
+    "build": "tsc",
+    "build:watch": "tsc --watch",
+    "serve": "npm run build && firebase emulators:start --only functions,firestore",
+    "deploy:dev": "npm run build && firebase use dev && firebase deploy --only functions,firestore",
+    "deploy:prod": "npm run build && firebase use prod && firebase deploy --only functions,firestore",
+    "migrate:unlock-contractors": "node scripts/migrateUnlockAllContractors.js",
+    "migrate:labour-skills": "node scripts/migrateLabourSkillAndOccupations.js",
+    "test": "node --test test/logic.test.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0",
+    "firebase-functions": "^6.1.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

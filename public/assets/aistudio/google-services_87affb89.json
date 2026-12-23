@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1030066372337",
+    "project_id": "tavorya",
+    "storage_bucket": "tavorya.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1030066372337:android:a5c3d05f271348cd8af350",
+        "android_client_info": {
+          "package_name": "com.aistudio.bharatkasathi.minqsy"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAVdzJw8VP8lP4X6cNqHZEldL791sEyZzI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

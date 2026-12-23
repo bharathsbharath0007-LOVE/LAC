@@ -1,0 +1,1363 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Core Auth & Role Helpers
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function userRole() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : '';
+    }
+
+    // Contractor role is completely free and unlocked (no subscription or expiry timestamp required).
+    function hasActiveContractorAccess() {
+      return isSignedIn() && userRole() == 'CONTRACTOR';
+    }
+
+    // Labourer role is completely free and unlocked (including Guest Problems feed).
+    function hasActiveLabourProblemAccess() {
+      return isSignedIn() && userRole() == 'LABOUR';
+    }
+
+    function hasProblemFeedAccess() {
+      return userRole() == 'GUEST' ||
+             hasActiveContractorAccess() ||
+             hasActiveLabourProblemAccess();
+    }
+
+    function hasAcceptedOffer(hireId, contractorUid, labourId, labourOwnerUid) {
+      return hireId is string &&
+             hireId.size() > 0 &&
+             exists(/databases/$(database)/documents/hire_requests/$(hireId)) &&
+             get(/databases/$(database)/documents/hire_requests/$(hireId)).data.contractorId == contractorUid &&
+             get(/databases/$(database)/documents/hire_requests/$(hireId)).data.labourId == labourId &&
+             get(/databases/$(database)/documents/hire_requests/$(hireId)).data.labourOwnerUid == labourOwnerUid &&
+             get(/databases/$(database)/documents/hire_requests/$(hireId)).data.status in ['ACCEPTED', 'COMPLETED'];
+    }
+
+    // =========================================================================
+    // Schema Validators
+    // =========================================================================
+
+    function isValidNotificationSettings(ns) {
+      return ns is map &&
+             ns.keys().hasOnly(['payments', 'role', 'offers', 'system']) &&
+             (!('payments' in ns) || ns.payments is bool) &&
+             (!('role' in ns) || ns.role is bool) &&
+             (!('offers' in ns) || ns.offers is bool) &&
+             (!('system' in ns) || ns.system is bool);
+    }
+
+    function isValidFcmTokens(tokens) {
+      return tokens is list && tokens.size() <= 10;
+    }
+
+    function isValidUserSafeFields(data) {
+      return data.role in ['LABOUR', 'CONTRACTOR', 'GUEST'] &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             (!('googlePhotoUrl' in data) || (data.googlePhotoUrl is string && data.googlePhotoUrl.size() <= 500)) &&
+             (!('mobileNumber' in data) || (data.mobileNumber is string && data.mobileNumber.size() <= 20)) &&
+             (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 120)) &&
+             (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 300)) &&
+             (!('dateOfBirth' in data) || (data.dateOfBirth is string && data.dateOfBirth.size() <= 20)) &&
+             (!('themePreference' in data) || data.themePreference in ['LIGHT', 'DARK']) &&
+             (!('languageCode' in data) || data.languageCode in ['en', 'hi', 'ta', 'te', 'ml', 'kn']) &&
+             (!('notificationSettings' in data) || isValidNotificationSettings(data.notificationSettings)) &&
+             (!('fcmTokens' in data) || isValidFcmTokens(data.fcmTokens)) &&
+             (!('profileCompleted' in data) || data.profileCompleted is bool) &&
+             (!('privacyConsentAccepted' in data) || data.privacyConsentAccepted is bool) &&
+             (!('sampleSeeded' in data) || data.sampleSeeded is bool) &&
+             (!('kycStatus' in data) || data.kycStatus in ['PENDING', 'VERIFIED']) &&
+             (!('kycIdType' in data) || (data.kycIdType is string && data.kycIdType.size() <= 60)) &&
+             (!('kycIdNumber' in data) || (data.kycIdNumber is string && data.kycIdNumber.size() <= 40)) &&
+             (!('kycSelfieUri' in data) || (data.kycSelfieUri is string && data.kycSelfieUri.size() <= 40000)) &&
+             (!('lastSignInAt' in data) || (data.lastSignInAt is timestamp && data.lastSignInAt <= request.time)) &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidUserCreate(userId, data) {
+      return data.userId == userId &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             isValidUserSafeFields(data) &&
+             // Clients may only initialize validated profile and preference fields.
+             data.keys().hasOnly([
+               'userId', 'displayName', 'email', 'googlePhotoUrl', 'mobileNumber',
+               'role', 'companyName', 'city', 'address', 'dateOfBirth',
+               'themePreference', 'languageCode', 'notificationSettings', 'fcmTokens',
+               'profileCompleted', 'privacyConsentAccepted', 'sampleSeeded',
+               'lastSignInAt', 'createdAt', 'updatedAt'
+             ]);
+    }
+
+    function isValidUserClientUpdate(userId, newData, oldData) {
+      return newData.userId == userId &&
+             newData.userId == oldData.userId &&
+             newData.createdAt == oldData.createdAt &&
+             isValidUserSafeFields(newData) &&
+             // Clients may ONLY modify validated profile/preference fields.
+             newData.diff(oldData).affectedKeys().hasOnly([
+               'displayName', 'email', 'googlePhotoUrl', 'mobileNumber',
+               'role', 'companyName', 'city', 'address', 'dateOfBirth',
+               'themePreference', 'languageCode', 'notificationSettings', 'fcmTokens',
+               'profileCompleted', 'privacyConsentAccepted',
+               'kycStatus', 'kycIdType', 'kycIdNumber', 'kycSelfieUri',
+               'lastSignInAt', 'updatedAt'
+             ]);
+    }
+
+    function isValidNotificationReadUpdate(newData, oldData) {
+      return newData.diff(oldData).affectedKeys().hasOnly(['isRead', 'updatedAt']) &&
+             newData.diff(oldData).affectedKeys().hasAny(['isRead']) &&
+             newData.isRead is bool &&
+             (!('updatedAt' in newData.diff(oldData).affectedKeys()) ||
+              (newData.updatedAt is timestamp && newData.updatedAt <= request.time));
+    }
+
+    function isValidProblemNotificationRelation(postData, targetUid) {
+      return (
+        // Accepted helper notifying Guest (e.g., Work Done)
+        (postData.guestId == targetUid &&
+         postData.acceptedLabourId == request.auth.uid) ||
+        // Helper who submitted an offer notifying Guest
+        (postData.guestId == targetUid &&
+         postData.status == 'REQUESTED' &&
+         postData.requestCount > 0) ||
+        // Guest notifying Accepted Helper (e.g., Offer Accepted, Confirmed Solved, or Manual Delete)
+        (postData.guestId == request.auth.uid &&
+         postData.acceptedLabourId == targetUid)
+      );
+    }
+
+    function isValidGuestProblemNotification(targetUid, data) {
+      return data.type == 'system' &&
+             data.priority == 'normal' &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 140 &&
+             data.body is string && data.body.size() > 0 && data.body.size() <= 400 &&
+             data.actionLabel is string && data.actionLabel.size() <= 40 &&
+             data.actionRoute is string && data.actionRoute.matches('^problem:[a-zA-Z0-9_-]{1,80}$') &&
+             data.showOnHome == false &&
+             data.isRead == false &&
+             data.resolved == false &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             data.keys().hasOnly([
+               'type', 'priority', 'title', 'body', 'actionLabel', 'actionRoute',
+               'showOnHome', 'isRead', 'resolved', 'createdAt', 'updatedAt'
+             ]) &&
+             exists(/databases/$(database)/documents/problem_posts/$(data.actionRoute.split(':')[1])) &&
+             isValidProblemNotificationRelation(
+               get(/databases/$(database)/documents/problem_posts/$(data.actionRoute.split(':')[1])).data,
+               targetUid
+             );
+    }
+
+    function isValidManagedHireNotification(targetUid, data) {
+      return (
+        // Legacy routed offer format
+        (data.type == 'offer' &&
+         data.priority == 'normal' &&
+         data.title is string && data.title.size() > 0 && data.title.size() <= 140 &&
+         data.body is string && data.body.size() > 0 && data.body.size() <= 400 &&
+         data.actionLabel is string && data.actionLabel.size() <= 40 &&
+         data.actionRoute is string && data.actionRoute.matches('^managed_hire:[a-zA-Z0-9_-]{1,120}$') &&
+         data.showOnHome == false &&
+         data.isRead == false &&
+         data.resolved == false &&
+         data.createdAt is timestamp && data.createdAt <= request.time &&
+         data.updatedAt is timestamp && data.updatedAt <= request.time &&
+         data.keys().hasOnly([
+           'type', 'priority', 'title', 'body', 'actionLabel', 'actionRoute',
+           'showOnHome', 'isRead', 'resolved', 'createdAt', 'updatedAt'
+         ]) &&
+         existsAfter(/databases/$(database)/documents/hireRequests/$(data.actionRoute.split(':')[1])) &&
+         (
+           (getAfter(/databases/$(database)/documents/hireRequests/$(data.actionRoute.split(':')[1])).data.requesterUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/hireRequests/$(data.actionRoute.split(':')[1])).data.creatorUid == targetUid) ||
+           (getAfter(/databases/$(database)/documents/hireRequests/$(data.actionRoute.split(':')[1])).data.creatorUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/hireRequests/$(data.actionRoute.split(':')[1])).data.requesterUid == targetUid)
+         )) ||
+        // Direct atomic hire request / response / conflict notification format
+        (data.type in ['HIRE_REQUEST_NEW', 'HIRE_REQUEST_ACCEPTED', 'HIRE_REQUEST_REJECTED', 'HIRE_CONFLICT_BUSY'] &&
+         data.title is string && data.title.size() > 0 && data.title.size() <= 140 &&
+         data.body is string && data.body.size() > 0 && data.body.size() <= 400 &&
+         data.targetRole in ['LABOUR', 'CONTRACTOR', 'GUEST'] &&
+         data.actorUid == request.auth.uid &&
+         data.referenceId is string && data.referenceId.size() > 0 && data.referenceId.size() <= 160 &&
+         data.isRead == false &&
+         data.createdAt is timestamp && data.createdAt <= request.time &&
+         data.keys().hasOnly([
+           'title', 'body', 'type', 'targetRole', 'actorUid', 'referenceId', 'isRead', 'createdAt'
+         ]) &&
+         (
+           (data.type == 'HIRE_CONFLICT_BUSY' &&
+            hasActiveContractorAccess() &&
+            exists(/databases/$(database)/documents/laborProfiles/$(data.referenceId)) &&
+            get(/databases/$(database)/documents/laborProfiles/$(data.referenceId)).data.createdBy == targetUid) ||
+           (existsAfter(/databases/$(database)/documents/hireRequests/$(data.referenceId)) &&
+            (
+              (getAfter(/databases/$(database)/documents/hireRequests/$(data.referenceId)).data.requesterUid == request.auth.uid &&
+               getAfter(/databases/$(database)/documents/hireRequests/$(data.referenceId)).data.creatorUid == targetUid) ||
+              (getAfter(/databases/$(database)/documents/hireRequests/$(data.referenceId)).data.creatorUid == request.auth.uid &&
+               getAfter(/databases/$(database)/documents/hireRequests/$(data.referenceId)).data.requesterUid == targetUid)
+            )) ||
+           (existsAfter(/databases/$(database)/documents/hire_requests/$(data.referenceId)) &&
+            (
+              (getAfter(/databases/$(database)/documents/hire_requests/$(data.referenceId)).data.contractorId == request.auth.uid &&
+               getAfter(/databases/$(database)/documents/hire_requests/$(data.referenceId)).data.labourOwnerUid == targetUid) ||
+              (getAfter(/databases/$(database)/documents/hire_requests/$(data.referenceId)).data.labourOwnerUid == request.auth.uid &&
+               getAfter(/databases/$(database)/documents/hire_requests/$(data.referenceId)).data.contractorId == targetUid)
+            ))
+         ))
+      );
+    }
+
+    function isValidSearchHistory(data) {
+      return data.query is string &&
+             data.query.size() > 0 &&
+             data.query.size() <= 160 &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 60)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time &&
+             data.keys().hasOnly(['query', 'category', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidLuckyChatMessage(data) {
+      return data.sender in ['user', 'assistant'] &&
+             data.text is string &&
+             data.text.size() > 0 &&
+             data.text.size() <= 4000 &&
+             (!('languageCode' in data) || data.languageCode in ['en', 'hi', 'ta', 'te', 'ml', 'kn']) &&
+             (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() <= 80)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.keys().hasOnly(['sender', 'text', 'languageCode', 'sessionId', 'createdAt']);
+    }
+
+    // =========================================================================
+    // Default Deny Catch-All
+    // =========================================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Server-Only Anti-Scraping & Usage Collections (ZERO client access)
+    // =========================================================================
+
+    match /contact_reveal_logs/{logId} {
+      // Strictly server-only audit trail for worker phone reveals (anti-scraping).
+      allow read, write: if false;
+    }
+
+    match /contact_reveal_rate_limits/{userId} {
+      // Strictly server-only hourly/daily anti-scraping counters.
+      allow read, write: if false;
+    }
+
+    match /lucky_usage/{userId} {
+      // Strictly server-only Lucky AI per-user rate limit & daily token cost cap tracking.
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Retired Legacy Contractor Subscription / Trial / Redeem Collections (ZERO client access)
+    // =========================================================================
+
+    match /trial_claims/{phoneHash} {
+      allow read, write: if false;
+    }
+
+    match /redeem_codes/{codeHash} {
+      allow read, write: if false;
+
+      match /claims/{uid} {
+        allow read, write: if false;
+      }
+
+      match /phone_claims/{phoneHash} {
+        allow read, write: if false;
+      }
+    }
+
+    match /redeemCodes/{code} {
+      allow read, write: if false;
+
+      match /claims/{uid} {
+        allow read, write: if false;
+      }
+    }
+
+    match /redeem_code_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    match /redeem_rate_limits/{userId} {
+      allow read, write: if false;
+    }
+
+    match /play_purchases/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    match /contractor_orders/{orderId} {
+      allow read, write: if false;
+    }
+
+    match /trials/{keyHash} {
+      allow read, write: if false;
+    }
+
+    match /processedEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /orders/{orderId} {
+      allow read, write: if false;
+    }
+
+    match /subscription_plans/{planId} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Retired Subscription, Redeem & Manual UTR Collections (ZERO client access)
+    // Worker wage payments remain active in /payments/{paymentId} below.
+    // =========================================================================
+
+    match /subscriptions/{userId} {
+      allow read, write: if false;
+    }
+
+    match /redemptions/{userId} {
+      allow read, write: if false;
+    }
+
+    match /subscription_orders/{orderId} {
+      allow read, write: if false;
+    }
+
+    match /subscription_invoices/{invoiceId} {
+      allow read, write: if false;
+    }
+
+    match /manual_utr_submissions/{submissionId} {
+      allow read, write: if false;
+    }
+
+    match /redeem_campaigns/{campaignId} {
+      allow read, write: if false;
+    }
+
+    match /redeem_claims_account/{uid} {
+      allow read, write: if false;
+    }
+
+    match /redeem_claims_phone/{phoneHash} {
+      allow read, write: if false;
+    }
+
+    match /redeem_claims_device/{deviceHash} {
+      allow read, write: if false;
+    }
+
+    match /redeem_records/{recordId} {
+      allow read, write: if false;
+    }
+
+    match /app_config/{docId} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Contractor-Managed Labour Profiles (Private Contact & Duplicate Phone Guard)
+    // =========================================================================
+
+    match /laborProfiles/{profileId} {
+      allow get, list: if isSignedIn();
+      allow create: if hasActiveContractorAccess() &&
+                       request.resource.data.createdBy == request.auth.uid &&
+                       request.resource.data.isManaged == true &&
+                       request.resource.data.permissionConfirmed == true &&
+                       request.resource.data.badge == 'Added by contractor' &&
+                       request.resource.data.claimedByUid == '' &&
+                       request.resource.data.name is string &&
+                       request.resource.data.name.size() >= 2 &&
+                       request.resource.data.name.size() <= 100 &&
+                       request.resource.data.age is int &&
+                       request.resource.data.age >= 18 &&
+                       request.resource.data.age <= 90 &&
+                       request.resource.data.occupation is string &&
+                       request.resource.data.occupation.size() >= 2 &&
+                       request.resource.data.occupation.size() <= 80 &&
+                       (!('occupations' in request.resource.data) ||
+                        (request.resource.data.occupations is list &&
+                         request.resource.data.occupations.size() >= 1 &&
+                         request.resource.data.occupations.size() <= 15)) &&
+                       (!('skillLevel' in request.resource.data) ||
+                        request.resource.data.skillLevel in ['', 'Unskilled', 'Skilled', 'UNSKILLED', 'SKILLED']) &&
+                       (!('availableForOtherContractors' in request.resource.data) ||
+                        request.resource.data.availableForOtherContractors is bool) &&
+                       (!('contactPublicConsent' in request.resource.data) ||
+                        request.resource.data.contactPublicConsent is bool) &&
+                       (!('isBusy' in request.resource.data) ||
+                        request.resource.data.isBusy is bool) &&
+                       (!('hiredByContractorId' in request.resource.data) ||
+                        (request.resource.data.hiredByContractorId is string && request.resource.data.hiredByContractorId.size() <= 128)) &&
+                       (!('hiredByContractorName' in request.resource.data) ||
+                        (request.resource.data.hiredByContractorName is string && request.resource.data.hiredByContractorName.size() <= 120)) &&
+                       (!('currentHireRequestId' in request.resource.data) ||
+                        (request.resource.data.currentHireRequestId is string && request.resource.data.currentHireRequestId.size() <= 160)) &&
+                       (!('dailyWage' in request.resource.data) ||
+                        (request.resource.data.dailyWage is int && request.resource.data.dailyWage >= 100 && request.resource.data.dailyWage <= 50000)) &&
+                       (!('location' in request.resource.data) ||
+                        (request.resource.data.location is string && request.resource.data.location.size() <= 160)) &&
+                       (!('thumbnail' in request.resource.data) ||
+                        (request.resource.data.thumbnail is string && request.resource.data.thumbnail.size() <= 30000)) &&
+                       request.resource.data.phoneHash is string &&
+                       request.resource.data.phoneHash.size() == 64 &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'name', 'age', 'occupation', 'occupations', 'skillLevel',
+                         'thumbnail', 'badge', 'createdBy', 'creatorName',
+                         'isManaged', 'claimedByUid', 'phoneHash', 'permissionConfirmed',
+                         'availableForOtherContractors', 'contactPublicConsent',
+                         'isBusy', 'hiredByContractorId', 'hiredByContractorName',
+                         'currentHireRequestId', 'dailyWage', 'location',
+                         'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() &&
+                       (resource.data.createdBy == request.auth.uid ||
+                        (resource.data.claimedByUid != '' && resource.data.claimedByUid == request.auth.uid)) &&
+                       request.resource.data.createdBy == resource.data.createdBy &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.name is string &&
+                       request.resource.data.name.size() >= 2 &&
+                       request.resource.data.name.size() <= 100 &&
+                       request.resource.data.age is int &&
+                       request.resource.data.age >= 18 &&
+                       request.resource.data.age <= 90 &&
+                       request.resource.data.occupation is string &&
+                       request.resource.data.occupation.size() >= 2 &&
+                       request.resource.data.occupation.size() <= 80 &&
+                       (!('occupations' in request.resource.data) ||
+                        (request.resource.data.occupations is list && request.resource.data.occupations.size() <= 15)) &&
+                       (!('skillLevel' in request.resource.data) ||
+                        request.resource.data.skillLevel in ['', 'Unskilled', 'Skilled', 'UNSKILLED', 'SKILLED']) &&
+                       (!('availableForOtherContractors' in request.resource.data) ||
+                        request.resource.data.availableForOtherContractors is bool) &&
+                       (!('contactPublicConsent' in request.resource.data) ||
+                        request.resource.data.contactPublicConsent is bool) &&
+                       (!('isBusy' in request.resource.data) ||
+                        request.resource.data.isBusy is bool) &&
+                       (!('dailyWage' in request.resource.data) ||
+                        (request.resource.data.dailyWage is int && request.resource.data.dailyWage >= 100 && request.resource.data.dailyWage <= 50000)) &&
+                       (!('location' in request.resource.data) ||
+                        (request.resource.data.location is string && request.resource.data.location.size() <= 160)) &&
+                       (!('thumbnail' in request.resource.data) ||
+                        (request.resource.data.thumbnail is string && request.resource.data.thumbnail.size() <= 30000)) &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time;
+      allow delete: if isSignedIn() &&
+                       (resource.data.createdBy == request.auth.uid ||
+                        (resource.data.claimedByUid != '' && resource.data.claimedByUid == request.auth.uid));
+
+      // Compressed 512px JPEG photo (< 150 KB) stored separately to keep list queries lightweight.
+      match /media/{docId} {
+        allow get: if isSignedIn();
+        allow list: if false;
+        allow create, update: if isSignedIn() &&
+                                 docId == 'photo' &&
+                                 request.resource.data.createdBy == request.auth.uid &&
+                                 request.resource.data.photoDataUrl is string &&
+                                 request.resource.data.photoDataUrl.size() <= 215000 &&
+                                 request.resource.data.updatedAt is timestamp &&
+                                 request.resource.data.updatedAt <= request.time &&
+                                 request.resource.data.keys().hasOnly(['createdBy', 'photoDataUrl', 'updatedAt']);
+        allow delete: if isSignedIn() && resource.data.createdBy == request.auth.uid;
+      }
+
+      // Private worker mobile & UPI ID:
+      // Readable ONLY by creator, claimed worker, a contractor when worker explicitly opted into public contact sharing,
+      // or a contractor with an ACCEPTED/CONFIRMED hireRequest.
+      match /private/{docId} {
+        allow get: if isSignedIn() &&
+                      docId == 'contact' &&
+                      (
+                        resource.data.createdBy == request.auth.uid ||
+                        (exists(/databases/$(database)/documents/laborProfiles/$(profileId)) &&
+                         get(/databases/$(database)/documents/laborProfiles/$(profileId)).data.claimedByUid == request.auth.uid) ||
+                        (hasActiveContractorAccess() &&
+                         exists(/databases/$(database)/documents/laborProfiles/$(profileId)) &&
+                         get(/databases/$(database)/documents/laborProfiles/$(profileId)).data.contactPublicConsent == true) ||
+                        (exists(/databases/$(database)/documents/hireRequests/$(profileId + '_' + request.auth.uid)) &&
+                         get(/databases/$(database)/documents/hireRequests/$(profileId + '_' + request.auth.uid)).data.status in ['ACCEPTED', 'CONFIRMED'])
+                      );
+        allow list: if false;
+        allow create, update: if isSignedIn() &&
+                                 docId == 'contact' &&
+                                 request.resource.data.createdBy == request.auth.uid &&
+                                 request.resource.data.mobile is string &&
+                                 request.resource.data.mobile.size() >= 10 &&
+                                 request.resource.data.mobile.size() <= 16 &&
+                                 request.resource.data.upiId is string &&
+                                 request.resource.data.upiId.size() <= 100 &&
+                                 request.resource.data.updatedAt is timestamp &&
+                                 request.resource.data.updatedAt <= request.time &&
+                                 request.resource.data.keys().hasOnly(['createdBy', 'mobile', 'upiId', 'updatedAt']);
+        allow delete: if isSignedIn() && resource.data.createdBy == request.auth.uid;
+      }
+    }
+
+    match /laborProfilePhones/{phoneHash} {
+      // Prevents duplicate managed profiles for the same mobile number & enables worker claim.
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if hasActiveContractorAccess() &&
+                       !exists(/databases/$(database)/documents/laborProfilePhones/$(phoneHash)) &&
+                       request.resource.data.createdBy == request.auth.uid &&
+                       request.resource.data.profileId is string &&
+                       request.resource.data.profileId.size() > 0 &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.keys().hasOnly(['createdBy', 'profileId', 'claimedByUid', 'createdAt']);
+      allow update: if false;
+      allow delete: if isSignedIn() && resource.data.createdBy == request.auth.uid;
+    }
+
+    match /hireRequests/{requestId} {
+      allow get, list: if isSignedIn() &&
+                          (resource.data.requesterUid == request.auth.uid ||
+                           resource.data.creatorUid == request.auth.uid);
+      allow create: if hasActiveContractorAccess() &&
+                       request.resource.data.requesterUid == request.auth.uid &&
+                       request.resource.data.creatorUid is string &&
+                       request.resource.data.creatorUid.size() > 0 &&
+                       request.resource.data.creatorUid != request.auth.uid &&
+                       request.resource.data.profileId is string &&
+                       request.resource.data.profileId.size() > 0 &&
+                       requestId == request.resource.data.profileId + '_' + request.auth.uid &&
+                       request.resource.data.status == 'PENDING' &&
+                       (!('offeredDailyWage' in request.resource.data) ||
+                        (request.resource.data.offeredDailyWage is int && request.resource.data.offeredDailyWage >= 100)) &&
+                       (!('startDate' in request.resource.data) ||
+                        (request.resource.data.startDate is string && request.resource.data.startDate.size() <= 40)) &&
+                       (!('idempotencyKey' in request.resource.data) ||
+                        (request.resource.data.idempotencyKey is string && request.resource.data.idempotencyKey.size() <= 160)) &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'profileId', 'profileName', 'requesterUid', 'requesterName',
+                         'creatorUid', 'message', 'offeredDailyWage', 'startDate',
+                         'idempotencyKey', 'status', 'deliveryStatus', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() &&
+                       ((resource.data.creatorUid == request.auth.uid &&
+                         resource.data.status == 'PENDING' &&
+                         request.resource.data.status in ['ACCEPTED', 'REJECTED', 'CONFIRMED', 'DECLINED'] &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                        (resource.data.creatorUid == request.auth.uid &&
+                         request.resource.data.deliveryStatus in ['DELIVERED', 'SEEN'] &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveryStatus', 'deliveredAt', 'seenAt', 'updatedAt']))) &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time;
+      allow delete: if isSignedIn() &&
+                       (resource.data.requesterUid == request.auth.uid ||
+                        resource.data.creatorUid == request.auth.uid);
+    }
+
+    // =========================================================================
+    // Users & Private Subcollections
+    // =========================================================================
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserCreate(userId, request.resource.data);
+      allow update: if isOwner(userId) && isValidUserClientUpdate(userId, request.resource.data, resource.data);
+      allow delete: if isOwner(userId);
+
+      // Routed Notifications:
+      // - Owner may read, mark isRead, and delete.
+      // - Assigned solver of a Guest Problem may create a strictly validated non-critical update notification for the Guest.
+      match /notifications/{notificationId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isSignedIn() &&
+                         request.auth.uid != userId &&
+                         (isValidGuestProblemNotification(userId, request.resource.data) ||
+                          isValidManagedHireNotification(userId, request.resource.data));
+        allow update: if isOwner(userId) && isValidNotificationReadUpdate(request.resource.data, resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // User Recent Search History
+      match /search_history/{searchId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidSearchHistory(request.resource.data);
+      }
+
+      // Persisted Lucky AI Assistant Chat History
+      match /lucky_chat/{messageId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidLuckyChatMessage(request.resource.data);
+        allow update: if false;
+      }
+    }
+
+    // =========================================================================
+    // Server-Authoritative Labour Payment Ledger (Cloud Functions write status)
+    // =========================================================================
+
+    match /payments/{paymentId} {
+      allow get, list: if isSignedIn() &&
+                          (request.auth.uid in resource.data.participantUids ||
+                           resource.data.uid == request.auth.uid ||
+                           resource.data.userId == request.auth.uid);
+      // Clients can NEVER forge or mutate payment status; only Cloud Functions (Admin SDK) can.
+      allow create, update, delete: if false;
+    }
+
+    // =========================================================================
+    // Support Tickets
+    // =========================================================================
+
+    match /support_tickets/{ticketId} {
+      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       request.resource.data.userId == request.auth.uid &&
+                       request.resource.data.status == 'OPEN' &&
+                       request.resource.data.question is string &&
+                       request.resource.data.question.size() > 0 &&
+                       request.resource.data.question.size() <= 1000 &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'userId', 'userName', 'userEmail', 'mobileNumber',
+                         'question', 'aiSummary', 'screenshotUri', 'urgent',
+                         'status', 'adminReply', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if false;
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // =========================================================================
+    // LAC - Labourers-Attendance and Calculator Core Marketplace Collections
+    // =========================================================================
+
+    match /labour_profiles/{labourId} {
+      allow get: if isSignedIn() && (resource == null || resource.data.userId == request.auth.uid || resource.data.consentVisible == true);
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.consentVisible == true);
+      allow create: if isSignedIn() &&
+                       request.resource.data.userId == request.auth.uid &&
+                       request.resource.data.sampleRecord == false &&
+                       request.resource.data.age is int &&
+                       request.resource.data.age >= 18 &&
+                       (!('photoUri' in request.resource.data) || request.resource.data.photoUri.size() <= 40000);
+      allow update: if isSignedIn() &&
+                       ((resource.data.userId == request.auth.uid &&
+                         request.resource.data.userId == resource.data.userId &&
+                         request.resource.data.age is int &&
+                         request.resource.data.age >= 18 &&
+                         (!('photoUri' in request.resource.data) || request.resource.data.photoUri.size() <= 40000)) ||
+                        (request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'rating', 'ratingCount', 'lastRatedHireId', 'updatedAt'
+                         ]) &&
+                         request.resource.data.lastRatedHireId is string &&
+                         request.resource.data.lastRatedHireId.size() > 0 &&
+                         existsAfter(/databases/$(database)/documents/worker_ratings/$(request.resource.data.lastRatedHireId)) &&
+                         getAfter(/databases/$(database)/documents/worker_ratings/$(request.resource.data.lastRatedHireId)).data.contractorId == request.auth.uid &&
+                         getAfter(/databases/$(database)/documents/worker_ratings/$(request.resource.data.lastRatedHireId)).data.labourId == labourId &&
+                         request.resource.data.rating is number &&
+                         request.resource.data.rating >= 1.0 &&
+                         request.resource.data.rating <= 5.0) ||
+                        (hasActiveContractorAccess() &&
+                         resource.data.hiredByContractorId == request.auth.uid &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'isBusy', 'hiredByContractorId', 'currentHireRequestId', 'updatedAt'
+                         ]) &&
+                         request.resource.data.isBusy == false &&
+                         request.resource.data.hiredByContractorId == '' &&
+                         request.resource.data.currentHireRequestId == '' &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time));
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /payment_details/{labourId} {
+      // Owner may check existence (`resource == null` for own `u_{uid}` doc) or read own doc.
+      // Active Contractors may read a single consented doc; bulk listing remains DENIED.
+      allow get: if isSignedIn() &&
+                    ((resource == null && labourId == 'u_' + request.auth.uid) ||
+                     (resource != null && resource.data.userId == request.auth.uid) ||
+                     (resource != null && resource.data.consentSubscribedContact == true && hasActiveContractorAccess()));
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && request.resource.data.labourId == labourId;
+      allow update, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /contact_requests/{requestId} {
+      allow get, list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if isSignedIn() &&
+                       (request.resource.data.contractorId == request.auth.uid || request.resource.data.labourOwnerUid == request.auth.uid) &&
+                       request.auth.uid in request.resource.data.participantUids;
+      allow update: if isSignedIn() &&
+                       ((resource.data.labourOwnerUid == request.auth.uid &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                        (resource.data.contractorId == request.auth.uid &&
+                         resource.data.status in ['REJECTED', 'REVOKED'] &&
+                         request.resource.data.status == 'PENDING') ||
+                        (request.auth.uid in resource.data.participantUids &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dismissedByUids', 'updatedAt'])));
+      allow delete: if isSignedIn() && (resource.data.contractorId == request.auth.uid || resource.data.labourOwnerUid == request.auth.uid);
+    }
+
+    match /attendance/{recordId} {
+      allow get, list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if (hasActiveContractorAccess() &&
+                        request.resource.data.contractorId == request.auth.uid &&
+                        request.auth.uid in request.resource.data.participantUids &&
+                        request.resource.data.labourOwnerUid in request.resource.data.participantUids &&
+                        hasAcceptedOffer(
+                          request.resource.data.hireId,
+                          request.auth.uid,
+                          request.resource.data.labourId,
+                          request.resource.data.labourOwnerUid
+                        ) &&
+                        request.resource.data.createdAt is timestamp &&
+                        request.resource.data.createdAt <= request.time &&
+                        request.resource.data.updatedAt is timestamp &&
+                        request.resource.data.updatedAt <= request.time) ||
+                       (isSignedIn() &&
+                        request.resource.data.labourOwnerUid == request.auth.uid &&
+                        request.resource.data.contractorId == request.auth.uid &&
+                        request.resource.data.hireId == '' &&
+                        request.auth.uid in request.resource.data.participantUids &&
+                        request.resource.data.createdAt is timestamp &&
+                        request.resource.data.createdAt <= request.time &&
+                        request.resource.data.updatedAt is timestamp &&
+                        request.resource.data.updatedAt <= request.time);
+      allow update: if (hasActiveContractorAccess() &&
+                        resource.data.contractorId == request.auth.uid &&
+                        request.resource.data.contractorId == resource.data.contractorId &&
+                        request.resource.data.labourId == resource.data.labourId &&
+                        request.resource.data.labourOwnerUid == resource.data.labourOwnerUid &&
+                        hasAcceptedOffer(
+                          request.resource.data.hireId,
+                          request.auth.uid,
+                          request.resource.data.labourId,
+                          request.resource.data.labourOwnerUid
+                        ) &&
+                        request.resource.data.updatedAt is timestamp &&
+                        request.resource.data.updatedAt <= request.time) ||
+                       (isSignedIn() &&
+                        resource.data.labourOwnerUid == request.auth.uid &&
+                        resource.data.contractorId == request.auth.uid &&
+                        resource.data.hireId == '' &&
+                        request.resource.data.labourOwnerUid == resource.data.labourOwnerUid &&
+                        request.resource.data.contractorId == resource.data.contractorId &&
+                        request.resource.data.updatedAt is timestamp &&
+                        request.resource.data.updatedAt <= request.time);
+      allow delete: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+    }
+
+    match /attendance_logs/{logId} {
+      allow get, list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if hasActiveContractorAccess() &&
+                       request.resource.data.contractorId == request.auth.uid &&
+                       request.resource.data.editorUid == request.auth.uid &&
+                       request.auth.uid in request.resource.data.participantUids &&
+                       request.resource.data.labourOwnerUid in request.resource.data.participantUids &&
+                       hasAcceptedOffer(
+                         request.resource.data.hireId,
+                         request.auth.uid,
+                         request.resource.data.labourId,
+                         request.resource.data.labourOwnerUid
+                       ) &&
+                       request.resource.data.oldStatus in ['UNMARKED', 'PRESENT', 'ABSENT', 'HALF_DAY', 'LEAVE', 'HOLIDAY'] &&
+                       request.resource.data.newStatus in ['PRESENT', 'ABSENT', 'HALF_DAY', 'LEAVE', 'HOLIDAY'] &&
+                       request.resource.data.dayKey is string &&
+                       request.resource.data.dayKey.size() == 2 &&
+                       request.resource.data.yearMonth is string &&
+                       request.resource.data.yearMonth.size() == 7 &&
+                       request.resource.data.editedAt is timestamp &&
+                       request.resource.data.editedAt <= request.time &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'attendanceId', 'hireId', 'contractorId', 'contractorName',
+                         'labourId', 'labourOwnerUid', 'labourName', 'yearMonth', 'dayKey',
+                         'oldStatus', 'newStatus', 'oldOvertime', 'newOvertime',
+                         'editorUid', 'editorName', 'participantUids', 'dismissedByUids',
+                         'editedAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() &&
+                       request.auth.uid in resource.data.participantUids &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dismissedByUids', 'updatedAt']) &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time;
+      allow delete: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+    }
+
+    match /salary_records/{salaryId} {
+      allow get: if isSignedIn() && (resource == null || request.auth.uid in resource.data.participantUids);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if isSignedIn() &&
+                       (request.resource.data.contractorId == request.auth.uid || request.resource.data.labourOwnerUid == request.auth.uid) &&
+                       request.auth.uid in request.resource.data.participantUids &&
+                       request.resource.data.status == 'PENDING' &&
+                       request.resource.data.labourConfirmation == 'AWAITING' &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time;
+      // Clients can NEVER directly mutate payment status — only Cloud Functions (Admin SDK) can.
+      allow update: if isSignedIn() &&
+                       !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       ((resource.data.contractorId == request.auth.uid &&
+                         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['labourConfirmation', 'disputeNote'])) ||
+                        (resource.data.labourOwnerUid == request.auth.uid &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['labourConfirmation', 'disputeNote', 'updatedAt'])) ||
+                        (request.auth.uid in resource.data.participantUids &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dismissedByUids', 'updatedAt'])));
+      allow delete: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+    }
+
+    match /hire_requests/{hireId} {
+      allow get, list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if isSignedIn() &&
+                       request.resource.data.contractorId == request.auth.uid &&
+                       request.resource.data.status == 'PENDING' &&
+                       request.auth.uid in request.resource.data.participantUids &&
+                       ((('senderRole' in request.resource.data) && request.resource.data.senderRole == 'GUEST') ||
+                        hasActiveContractorAccess());
+      allow update: if isSignedIn() &&
+                       ((resource.data.status == 'PENDING' &&
+                         resource.data.labourOwnerUid == request.auth.uid &&
+                         request.resource.data.status in ['ACCEPTED', 'REJECTED', 'DECLINED'] &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                        (resource.data.status == 'ACCEPTED' &&
+                         resource.data.contractorId == request.auth.uid &&
+                         request.resource.data.status == 'COMPLETED' &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                        (resource.data.status == 'COMPLETED' &&
+                         resource.data.contractorId == request.auth.uid &&
+                         request.resource.data.rated == true &&
+                         existsAfter(/databases/$(database)/documents/worker_ratings/$(hireId)) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rated', 'updatedAt'])) ||
+                        (resource.data.status == 'PENDING' &&
+                         resource.data.labourOwnerUid == request.auth.uid &&
+                         request.resource.data.deliveryStatus in ['DELIVERED', 'SEEN'] &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveryStatus', 'deliveredAt', 'seenAt', 'updatedAt'])) ||
+                        (request.auth.uid in resource.data.participantUids &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'replyHistory', 'dismissedByUids', 'lastMessageText', 'lastMessageSenderUid', 'lastMessageAt', 'updatedAt'
+                         ])));
+      allow delete: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+
+      // Real-time Contractor <-> Labourer hiring chat messages with delivery/seen receipts.
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+        allow create: if isSignedIn() &&
+                         request.resource.data.hireId == hireId &&
+                         request.resource.data.senderUid == request.auth.uid &&
+                         request.resource.data.recipientUid is string &&
+                         request.resource.data.recipientUid.size() > 0 &&
+                         request.resource.data.recipientUid != request.auth.uid &&
+                         request.resource.data.participantUids is list &&
+                         request.resource.data.participantUids.size() == 2 &&
+                         request.auth.uid in request.resource.data.participantUids &&
+                         request.resource.data.recipientUid in request.resource.data.participantUids &&
+                         request.resource.data.senderName is string &&
+                         request.resource.data.senderName.size() <= 100 &&
+                         request.resource.data.senderRole in ['LABOUR', 'CONTRACTOR', 'GUEST'] &&
+                         request.resource.data.text is string &&
+                         request.resource.data.text.size() > 0 &&
+                         request.resource.data.text.size() <= 1000 &&
+                         request.resource.data.status == 'SENT' &&
+                         request.resource.data.clientMessageId is string &&
+                         request.resource.data.clientMessageId.size() > 0 &&
+                         request.resource.data.clientMessageId.size() <= 120 &&
+                         request.resource.data.createdAt is timestamp &&
+                         request.resource.data.createdAt <= request.time &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time &&
+                         request.resource.data.keys().hasOnly([
+                           'hireId', 'clientMessageId', 'senderUid', 'senderName', 'senderRole',
+                           'recipientUid', 'text', 'status', 'participantUids', 'createdAt', 'updatedAt'
+                         ]);
+        allow update: if isSignedIn() &&
+                         resource.data.recipientUid == request.auth.uid &&
+                         request.auth.uid in resource.data.participantUids &&
+                         request.resource.data.status in ['DELIVERED', 'SEEN'] &&
+                         (resource.data.status == 'SENT' ||
+                          (resource.data.status == 'DELIVERED' && request.resource.data.status == 'SEEN') ||
+                          resource.data.status == request.resource.data.status) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'status', 'deliveredAt', 'seenAt', 'updatedAt'
+                         ]) &&
+                         (!('deliveredAt' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                          (request.resource.data.deliveredAt is timestamp && request.resource.data.deliveredAt <= request.time)) &&
+                         (!('seenAt' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                          (request.resource.data.seenAt is timestamp && request.resource.data.seenAt <= request.time)) &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time;
+        allow delete: if false;
+      }
+    }
+
+    match /reviews/{reviewId} {
+      // Verified reviews are strictly created server-side by submitLabourReview Cloud Function
+      // inside a transaction that verifies a COMPLETED hire and updates labour average rating.
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if false;
+    }
+
+    match /worker_ratings/{hireId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() &&
+                       !exists(/databases/$(database)/documents/worker_ratings/$(hireId)) &&
+                       request.resource.data.hireId == hireId &&
+                       request.resource.data.contractorId == request.auth.uid &&
+                       get(/databases/$(database)/documents/hire_requests/$(hireId)).data.contractorId == request.auth.uid &&
+                       get(/databases/$(database)/documents/hire_requests/$(hireId)).data.status == 'COMPLETED' &&
+                       request.resource.data.stars is int &&
+                       request.resource.data.stars >= 1 &&
+                       request.resource.data.stars <= 5 &&
+                       request.resource.data.keys().hasOnly([
+                         'hireId', 'contractorId', 'contractorName', 'labourId',
+                         'labourOwnerUid', 'stars', 'comment', 'createdAt'
+                       ]);
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+                       (resource.data.labourOwnerUid == request.auth.uid || resource.data.contractorId == request.auth.uid);
+    }
+
+    match /offer_addresses/{hireId} {
+      allow create: if isSignedIn() &&
+                       request.resource.data.senderId == request.auth.uid &&
+                       request.resource.data.hireId == hireId &&
+                       request.resource.data.fullAddress is string &&
+                       request.resource.data.fullAddress.size() > 0 &&
+                       request.resource.data.fullAddress.size() <= 400 &&
+                       request.resource.data.keys().hasOnly([
+                         'hireId', 'senderId', 'labourOwnerUid', 'fullAddress', 'senderPhone', 'createdAt'
+                       ]);
+      allow get: if isSignedIn() &&
+                    (resource.data.senderId == request.auth.uid ||
+                     (resource.data.labourOwnerUid == request.auth.uid &&
+                      get(/databases/$(database)/documents/hire_requests/$(hireId)).data.status in ['ACCEPTED', 'COMPLETED']));
+      allow list: if isSignedIn() &&
+                     (resource.data.senderId == request.auth.uid || resource.data.labourOwnerUid == request.auth.uid);
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+                       (resource.data.senderId == request.auth.uid || resource.data.labourOwnerUid == request.auth.uid);
+    }
+
+    match /blocked_users/{docId} {
+      allow get, list: if isSignedIn() && resource.data.blockerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       request.resource.data.blockerId == request.auth.uid &&
+                       request.resource.data.blockedUserId is string &&
+                       request.resource.data.keys().hasOnly(['blockerId', 'blockedUserId', 'blockedName', 'createdAt']);
+      allow update: if false;
+      allow delete: if isSignedIn() && resource.data.blockerId == request.auth.uid;
+    }
+
+    match /user_reports/{reportId} {
+      allow get, list: if isSignedIn() && resource.data.reporterId == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       request.resource.data.reporterId == request.auth.uid &&
+                       request.resource.data.status == 'OPEN' &&
+                       request.resource.data.reason is string &&
+                       request.resource.data.reason.size() > 0 &&
+                       request.resource.data.reason.size() <= 200 &&
+                       request.resource.data.keys().hasOnly([
+                         'reporterId', 'reportedUserId', 'reportedName', 'reason', 'details', 'status', 'createdAt'
+                       ]);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /work_posts/{postId} {
+      allow get, list: if isSignedIn();
+      allow create: if hasActiveContractorAccess() &&
+                       request.resource.data.contractorId == request.auth.uid &&
+                       request.resource.data.title is string &&
+                       request.resource.data.title.size() > 0 &&
+                       request.resource.data.title.size() <= 140 &&
+                       request.resource.data.workType is string &&
+                       request.resource.data.workType.size() > 0 &&
+                       request.resource.data.workType.size() <= 80 &&
+                       request.resource.data.description is string &&
+                       request.resource.data.description.size() <= 2000 &&
+                       request.resource.data.location is string &&
+                       request.resource.data.location.size() > 0 &&
+                       request.resource.data.location.size() <= 200 &&
+                       request.resource.data.dailyWage is int &&
+                       request.resource.data.dailyWage > 0 &&
+                       request.resource.data.dailyWage <= 100000 &&
+                       request.resource.data.workersNeeded is int &&
+                       request.resource.data.workersNeeded >= 1 &&
+                       request.resource.data.workersNeeded <= 500 &&
+                       request.resource.data.durationDays is int &&
+                       request.resource.data.durationDays >= 1 &&
+                       request.resource.data.durationDays <= 365 &&
+                       request.resource.data.status == 'OPEN' &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'contractorId', 'contractorName', 'contractorPhone', 'title', 'workType',
+                         'description', 'location', 'sitePhotos', 'dailyWage', 'workersNeeded',
+                         'startDate', 'durationDays', 'workingHours', 'safetyFacilities',
+                         'status', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() &&
+                       resource.data.contractorId == request.auth.uid &&
+                       request.resource.data.contractorId == resource.data.contractorId &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.title is string &&
+                       request.resource.data.title.size() > 0 &&
+                       request.resource.data.title.size() <= 140 &&
+                       request.resource.data.description is string &&
+                       request.resource.data.description.size() <= 2000 &&
+                       request.resource.data.location is string &&
+                       request.resource.data.location.size() > 0 &&
+                       request.resource.data.location.size() <= 200 &&
+                       request.resource.data.dailyWage is int &&
+                       request.resource.data.dailyWage > 0 &&
+                       request.resource.data.dailyWage <= 100000 &&
+                       request.resource.data.workersNeeded is int &&
+                       request.resource.data.workersNeeded >= 1 &&
+                       request.resource.data.workersNeeded <= 500 &&
+                       request.resource.data.durationDays is int &&
+                       request.resource.data.durationDays >= 1 &&
+                       request.resource.data.durationDays <= 365 &&
+                       request.resource.data.status in ['OPEN', 'FILLED', 'CLOSED'] &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time;
+      allow delete: if isSignedIn() && resource.data.contractorId == request.auth.uid;
+    }
+
+    match /job_join_requests/{reqId} {
+      allow get, list: if isSignedIn() && (resource.data.labourId == request.auth.uid || resource.data.contractorId == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       request.resource.data.labourId == request.auth.uid &&
+                       request.resource.data.contractorId is string &&
+                       request.resource.data.contractorId.size() > 0 &&
+                       request.resource.data.contractorId != request.auth.uid &&
+                       request.resource.data.postId is string &&
+                       request.resource.data.postId.size() > 0 &&
+                       request.resource.data.postTitle is string &&
+                       request.resource.data.postTitle.size() <= 140 &&
+                       request.resource.data.status == 'PENDING' &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'postId', 'postTitle', 'labourId', 'labourName', 'labourPhone',
+                         'contractorId', 'status', 'createdAt'
+                       ]);
+      allow update: if isSignedIn() &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+                       resource.data.status == 'PENDING' &&
+                       (
+                         (resource.data.contractorId == request.auth.uid && request.resource.data.status in ['ACCEPTED', 'REJECTED']) ||
+                         (resource.data.labourId == request.auth.uid && request.resource.data.status == 'WITHDRAWN')
+                       );
+      allow delete: if isSignedIn() && (resource.data.labourId == request.auth.uid || resource.data.contractorId == request.auth.uid);
+    }
+
+    match /platform_transactions/{txId} {
+      allow get, list: if isSignedIn() && (resource.data.payerId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       (request.resource.data.payerId == request.auth.uid || request.resource.data.receiverId == request.auth.uid) &&
+                       request.resource.data.payerId is string &&
+                       request.resource.data.payerId.size() > 0 &&
+                       request.resource.data.receiverId is string &&
+                       request.resource.data.receiverId.size() > 0 &&
+                       request.resource.data.payerId != request.resource.data.receiverId &&
+                       request.resource.data.amount is int &&
+                       request.resource.data.amount > 0 &&
+                       request.resource.data.amount <= 10000000 &&
+                       request.resource.data.method is string &&
+                       request.resource.data.method.size() > 0 &&
+                       request.resource.data.method.size() <= 40 &&
+                       request.resource.data.status in ['PENDING', 'PAID', 'COMPLETED', 'FAILED', 'CANCELLED'] &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'transactionId', 'payerId', 'payerName', 'receiverId', 'receiverName',
+                         'jobId', 'jobTitle', 'amount', 'method', 'status', 'createdAt'
+                       ]);
+      allow update: if false;
+      allow delete: if isSignedIn() && (resource.data.payerId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+    }
+
+    match /problem_posts/{postId} {
+      allow get, list: if isSignedIn() &&
+                          (resource == null ||
+                           resource.data.guestId == request.auth.uid ||
+                           hasProblemFeedAccess());
+      allow create: if isSignedIn() &&
+                       request.resource.data.guestId == request.auth.uid &&
+                       // Guest phone & full address MUST live only in private_contact/guest, NEVER on public post.
+                       request.resource.data.guestPhone == '' &&
+                       request.resource.data.title is string &&
+                       request.resource.data.title.size() > 0 &&
+                       request.resource.data.title.size() <= 120 &&
+                       request.resource.data.description is string &&
+                       request.resource.data.description.size() > 0 &&
+                       request.resource.data.description.size() <= 1500 &&
+                       request.resource.data.category is string &&
+                       request.resource.data.category.size() > 0 &&
+                       request.resource.data.category.size() <= 60 &&
+                       request.resource.data.location is string &&
+                       request.resource.data.location.size() > 0 &&
+                       request.resource.data.location.size() <= 160 &&
+                       (!('preferredDate' in request.resource.data) || (request.resource.data.preferredDate is string && request.resource.data.preferredDate.size() <= 32)) &&
+                       request.resource.data.urgency in ['NORMAL', 'URGENT'] &&
+                       request.resource.data.status == 'OPEN' &&
+                       request.resource.data.mediaCount is int &&
+                       request.resource.data.mediaCount >= 0 &&
+                       request.resource.data.mediaCount <= 5 &&
+                       request.resource.data.requestCount == 0 &&
+                       request.resource.data.coverMediaUri is string &&
+                       request.resource.data.coverMediaUri.size() <= 70000 &&
+                       (!('workDoneRequested' in request.resource.data) || request.resource.data.workDoneRequested == false) &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'guestId', 'guestName', 'guestPhone', 'title', 'description',
+                         'category', 'location', 'preferredDate', 'urgency', 'status', 'mediaCount',
+                         'coverMediaUri', 'coverMediaType', 'requestCount',
+                         'acceptedLabourId', 'acceptedLabourName', 'acceptedLabourPhone',
+                         'workDoneRequested', 'workDoneRequestedAt', 'solvedAt', 'deleteAfterAt',
+                         'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() &&
+                       request.resource.data.guestId == resource.data.guestId &&
+                       request.resource.data.guestPhone == '' &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       (
+                         // ONLY the Guest owner can edit, accept a helper (IN_PROGRESS), or confirm SOLVED (with 7-day deleteAfterAt).
+                         (resource.data.guestId == request.auth.uid &&
+                          request.resource.data.title is string &&
+                          request.resource.data.title.size() > 0 &&
+                          request.resource.data.title.size() <= 120 &&
+                          request.resource.data.description is string &&
+                          request.resource.data.description.size() > 0 &&
+                          request.resource.data.description.size() <= 1500 &&
+                          request.resource.data.location is string &&
+                          request.resource.data.location.size() > 0 &&
+                          request.resource.data.location.size() <= 160 &&
+                          (!('preferredDate' in request.resource.data) || (request.resource.data.preferredDate is string && request.resource.data.preferredDate.size() <= 32)) &&
+                          request.resource.data.urgency in ['NORMAL', 'URGENT'] &&
+                          request.resource.data.status in ['OPEN', 'REQUESTED', 'IN_PROGRESS', 'SOLVED'] &&
+                          request.resource.data.mediaCount is int &&
+                          request.resource.data.mediaCount >= 0 &&
+                          request.resource.data.mediaCount <= 5 &&
+                          request.resource.data.coverMediaUri is string &&
+                          request.resource.data.coverMediaUri.size() <= 70000 &&
+                          (!('workDoneRequested' in request.resource.data) || request.resource.data.workDoneRequested is bool) &&
+                          (!('solvedAt' in request.resource.data) || request.resource.data.solvedAt is timestamp) &&
+                          (!('deleteAfterAt' in request.resource.data) || request.resource.data.deleteAfterAt is timestamp) &&
+                          request.resource.data.keys().hasOnly([
+                            'guestId', 'guestName', 'guestPhone', 'title', 'description',
+                            'category', 'location', 'preferredDate', 'urgency', 'status', 'mediaCount',
+                            'coverMediaUri', 'coverMediaType', 'requestCount',
+                            'acceptedLabourId', 'acceptedLabourName', 'acceptedLabourPhone',
+                            'workDoneRequested', 'workDoneRequestedAt', 'solvedAt', 'deleteAfterAt',
+                            'createdAt', 'updatedAt'
+                          ])) ||
+                         // Accepted helper taps "Work done" -> asks Guest to confirm. Helper can NEVER set status = SOLVED.
+                         (resource.data.guestId != request.auth.uid &&
+                          resource.data.status == 'IN_PROGRESS' &&
+                          resource.data.acceptedLabourId == request.auth.uid &&
+                          request.resource.data.workDoneRequested == true &&
+                          request.resource.data.workDoneRequestedAt is timestamp &&
+                          request.resource.data.workDoneRequestedAt <= request.time &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                            'workDoneRequested', 'workDoneRequestedAt', 'updatedAt'
+                          ])) ||
+                         // Non-guest Labourer or Contractor with active role access offers to help -> status REQUESTED, requestCount + 1.
+                         (resource.data.guestId != request.auth.uid &&
+                          (hasActiveLabourProblemAccess() || hasActiveContractorAccess()) &&
+                          resource.data.status in ['OPEN', 'REQUESTED'] &&
+                          request.resource.data.status == 'REQUESTED' &&
+                          request.resource.data.requestCount == resource.data.requestCount + 1 &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                            'status', 'requestCount', 'updatedAt'
+                          ]))
+                       );
+      allow delete: if isSignedIn() && resource.data.guestId == request.auth.uid;
+
+      // Private Guest Contact (phone + full address):
+      // Strictly hidden until the Guest accepts a helper (status == 'IN_PROGRESS' && acceptedLabourId == uid).
+      match /private_contact/{docId} {
+        allow get: if isSignedIn() &&
+                      exists(/databases/$(database)/documents/problem_posts/$(postId)) &&
+                      (
+                        get(/databases/$(database)/documents/problem_posts/$(postId)).data.guestId == request.auth.uid ||
+                        (
+                          get(/databases/$(database)/documents/problem_posts/$(postId)).data.acceptedLabourId == request.auth.uid &&
+                          get(/databases/$(database)/documents/problem_posts/$(postId)).data.status == 'IN_PROGRESS'
+                        )
+                      );
+        allow list: if isSignedIn() &&
+                       exists(/databases/$(database)/documents/problem_posts/$(postId)) &&
+                       get(/databases/$(database)/documents/problem_posts/$(postId)).data.guestId == request.auth.uid;
+        allow create: if isSignedIn() &&
+                         docId == 'guest' &&
+                         request.resource.data.postId == postId &&
+                         request.resource.data.guestId == request.auth.uid &&
+                         existsAfter(/databases/$(database)/documents/problem_posts/$(postId)) &&
+                         getAfter(/databases/$(database)/documents/problem_posts/$(postId)).data.guestId == request.auth.uid &&
+                         request.resource.data.guestPhone is string &&
+                         request.resource.data.guestPhone.size() <= 30 &&
+                         request.resource.data.guestFullAddress is string &&
+                         request.resource.data.guestFullAddress.size() <= 300 &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time &&
+                         request.resource.data.keys().hasOnly([
+                           'postId', 'guestId', 'guestPhone', 'guestFullAddress', 'updatedAt'
+                         ]);
+        allow update: if isSignedIn() &&
+                         docId == 'guest' &&
+                         resource.data.guestId == request.auth.uid &&
+                         request.resource.data.postId == postId &&
+                         request.resource.data.guestId == request.auth.uid &&
+                         request.resource.data.guestPhone is string &&
+                         request.resource.data.guestPhone.size() <= 30 &&
+                         request.resource.data.guestFullAddress is string &&
+                         request.resource.data.guestFullAddress.size() <= 300 &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time &&
+                         request.resource.data.keys().hasOnly([
+                           'postId', 'guestId', 'guestPhone', 'guestFullAddress', 'updatedAt'
+                         ]);
+        allow delete: if isSignedIn() && resource.data.guestId == request.auth.uid;
+      }
+    }
+
+    match /post_media/{mediaId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() &&
+                       request.resource.data.ownerId == request.auth.uid &&
+                       request.resource.data.postId is string &&
+                       request.resource.data.postId.size() > 0 &&
+                       request.resource.data.mediaType in ['IMAGE', 'VIDEO'] &&
+                       request.resource.data.mimeType in [
+                         'image/jpeg', 'image/jpg', 'image/png', 'image/webp',
+                         'video/mp4', 'video/3gpp', 'video/webm', 'video/quicktime'
+                       ] &&
+                       request.resource.data.orderIndex is int &&
+                       request.resource.data.orderIndex >= 0 &&
+                       request.resource.data.orderIndex < 5 &&
+                       request.resource.data.sizeBytes is int &&
+                       request.resource.data.sizeBytes >= 0 &&
+                       request.resource.data.sizeBytes <= 15728640 &&
+                       request.resource.data.dataUri is string &&
+                       request.resource.data.dataUri.size() > 0 &&
+                       request.resource.data.dataUri.size() <= 750000 &&
+                       request.resource.data.thumbnailDataUri is string &&
+                       request.resource.data.thumbnailDataUri.size() <= 70000 &&
+                       request.resource.data.durationMs is int &&
+                       request.resource.data.durationMs >= 0 &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'postId', 'ownerId', 'mediaType', 'mimeType', 'fileName',
+                         'sizeBytes', 'orderIndex', 'dataUri', 'thumbnailDataUri',
+                         'durationMs', 'createdAt'
+                       ]);
+      allow update: if false;
+      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /solve_requests/{reqId} {
+      allow get, list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if isSignedIn() &&
+                       (hasActiveLabourProblemAccess() || hasActiveContractorAccess()) &&
+                       request.resource.data.labourId == request.auth.uid &&
+                       request.resource.data.guestId is string &&
+                       request.resource.data.guestId.size() > 0 &&
+                       request.resource.data.guestId != request.auth.uid &&
+                       request.resource.data.guestPhone == '' &&
+                       request.resource.data.postId is string &&
+                       request.resource.data.postId.size() > 0 &&
+                       request.resource.data.status == 'PENDING' &&
+                       request.resource.data.message is string &&
+                       request.resource.data.message.size() <= 400 &&
+                       request.resource.data.participantUids is list &&
+                       request.resource.data.participantUids.size() == 2 &&
+                       request.auth.uid in request.resource.data.participantUids &&
+                       request.resource.data.guestId in request.resource.data.participantUids &&
+                       request.resource.data.createdAt is timestamp &&
+                       request.resource.data.createdAt <= request.time &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       request.resource.data.keys().hasOnly([
+                         'postId', 'postTitle', 'postCategory', 'postLocation',
+                         'guestId', 'guestName', 'guestPhone',
+                         'labourId', 'labourName', 'labourPhone', 'labourOccupation',
+                         'message', 'estimatedPrice', 'estimatedTime',
+                         'status', 'participantUids', 'dismissedByUids',
+                         'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isSignedIn() &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time &&
+                       (
+                         (resource.data.guestId == request.auth.uid &&
+                          resource.data.status == 'PENDING' &&
+                          request.resource.data.status in ['ACCEPTED', 'DECLINED'] &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         (request.auth.uid in resource.data.participantUids &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dismissedByUids', 'updatedAt']))
+                       );
+      allow delete: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+    }
+
+    // =========================================================================
+    // Live Remote Config
+    // =========================================================================
+
+    match /app_remote_config/{docId} {
+      // Pre-auth update & maintenance check reads app_remote_config/live (managed via backend/Admin SDK)
+      allow get: if docId == 'live';
+      allow list, create, update, delete: if false;
+    }
+  }
+}
